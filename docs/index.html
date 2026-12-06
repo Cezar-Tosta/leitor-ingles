@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f6fdb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Leitor de Inglês</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top" id="top" hidden>
+    <a class="brand" href="#/">📖 Leitor</a>
+    <nav>
+      <a href="#/" data-nav="texts">Textos</a>
+      <a href="#/vocab" data-nav="vocab">Vocabulário <span id="vocab-count" class="badge">0</span></a>
+      <a href="#/review" data-nav="review">Revisar</a>
+      <button class="btn sm" id="logout" title="Sair">Sair</button>
+    </nav>
+  </header>
+
+  <main id="app"><p class="muted">Carregando…</p></main>
+
+  <div id="popup" class="popup" hidden></div>
+  <button id="sel-btn" class="btn primary sel-btn" hidden>Traduzir seleção</button>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

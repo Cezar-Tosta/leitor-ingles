@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leitor de Inglês</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/">📖 Leitor de Inglês</a>
+    <nav>
+      <a href="#/" data-nav="texts">Textos</a>
+      <a href="#/vocab" data-nav="vocab">Vocabulário <span id="vocab-count" class="badge">0</span></a>
+      <a href="#/review" data-nav="review">Revisar</a>
+    </nav>
+  </header>
+
+  <main id="app"></main>
+
+  <div id="popup" class="popup" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
