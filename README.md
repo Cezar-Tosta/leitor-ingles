@@ -20,6 +20,22 @@ no celular e no computador.
    inclusive em flexões simples (plural, -ed, -ing). Toque nelas para ver o significado.
 5. **Vocabulário:** busca, edição, contextos e "aprendida". **Revisar:** flashcards com contexto.
 
+## Rotina de estudo
+
+- **Hoje** (tela inicial): sequência de dias, meta diária, revisões pendentes e previsão dos próximos dias.
+- **Revisar**: repetição espaçada (Errei / Difícil / Bom / Fácil). Cada palavra volta no dia certo.
+- **Leitura**: ▶ Ouvir lê o texto frase a frase (velocidade ajustável; "repetir junto" pausa para *shadowing*).
+  ◌ Novas destaca palavras que você ainda não conhece; "Terminei" marca as restantes como conhecidas,
+  e cada texto mostra o **% conhecido** (ideal: 95% ou mais).
+- **Exercícios**: completar, criar frases, traduzir PT → EN e ditado.
+- **Adicionar textos**: .txt, colar texto, importar por link (via r.jina.ai) ou, no Android com o app
+  instalado, *Compartilhar → Leitor*.
+
+## Atualizações do banco
+
+Execute no SQL Editor do Supabase, em ordem: `supabase/schema.sql`, `002-classes-e-frases.sql`,
+`003-repeticao-espacada.sql`.
+
 ## Rodar no computador sem publicar
 
 ```

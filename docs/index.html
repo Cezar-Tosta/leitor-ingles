@@ -4,21 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#2f6fdb">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Leitor">
   <title>Leitor de Inglês</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="top" id="top" hidden>
     <a class="brand" href="#/">📖 Leitor</a>
-    <nav>
-      <a href="#/" data-nav="texts">Textos</a>
-      <a href="#/vocab" data-nav="vocab">Vocabulário <span id="vocab-count" class="badge">0</span></a>
-      <a href="#/review" data-nav="review">Revisar</a>
-      <a href="#/ex" data-nav="ex">Exercícios</a>
+    <nav class="tabs">
+      <a href="#/" data-nav="today"><span class="ico">🏠</span><span class="lbl">Hoje</span></a>
+      <a href="#/texts" data-nav="texts"><span class="ico">📚</span><span class="lbl">Textos</span></a>
+      <a href="#/vocab" data-nav="vocab"><span class="ico">🗂️</span><span class="lbl">Vocabulário <span id="vocab-count" class="badge">0</span></span></a>
+      <a href="#/review" data-nav="review"><span class="ico">🔁</span><span class="lbl">Revisar</span></a>
+      <a href="#/ex" data-nav="ex"><span class="ico">✍️</span><span class="lbl">Exercícios</span></a>
+    </nav>
+    <div class="account">
       <span class="muted small user-email" id="user-email"></span>
       <button class="btn sm" id="logout" title="Sair">Sair</button>
-    </nav>
+    </div>
   </header>
 
   <main id="app"><p class="muted">Carregando…</p></main>
@@ -29,6 +37,12 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
+  <script src="lemma.js"></script>
   <script src="app.js"></script>
+  <script src="study.js"></script>
+  <script>
+    // App instalável (atalho na tela inicial e "Compartilhar → Leitor" no Android)
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  </script>
 </body>
 </html>

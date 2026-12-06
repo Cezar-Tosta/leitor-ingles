@@ -57,6 +57,7 @@ function forms(w) {
   if (w.endsWith("e")) { const s = w.slice(0, -1); add(s + "ing", s + "er", s + "est"); }
   if (/[^aeiou][aeiou][bdgklmnprt]$/.test(w)) { const l = w.at(-1); add(w + l + "ed", w + l + "ing", w + l + "er"); }
   if (w.endsWith("ie")) add(w.slice(0, -2) + "ying");
+  if (typeof FORMS_OF !== "undefined" && FORMS_OF.has(w)) for (const x of FORMS_OF.get(w)) { add(x); if (!x.endsWith("s")) add(x + "s"); }
   return f;
 }
 
@@ -66,9 +67,13 @@ function termRegex(term) {
   let pattern;
   if (t.includes(" ")) {
     const parts = t.split(/\s+/);
-    pattern = parts.map((p, k) => (k === 0 || k === parts.length - 1)
-      ? "(?:" + [...forms(p)].sort((a, b) => b.length - a.length).map(reEsc).join("|") + ")"
-      : reEsc(p)).join("\\s+");
+    pattern = parts.map((p, k) => {
+      if (p === "one's") return "(?:my|your|his|her|its|our|their|one's)";
+      if (ANY_WORD.has(p)) return "[A-Za-zÀ-ÿ]+(?:'[A-Za-zÀ-ÿ]+)?";
+      return (k === 0 || k === parts.length - 1)
+        ? "(?:" + [...forms(p)].sort((a, b) => b.length - a.length).map(reEsc).join("|") + ")"
+        : reEsc(p);
+    }).join("\\s+");
   } else {
     pattern = [...forms(t)].sort((a, b) => b.length - a.length).map(reEsc).join("|");
   }
@@ -165,9 +170,7 @@ const db = {
     check(await sb.from("ingles_palavras").update(fields).eq("id", id));
   },
   async reviewWord(w, ok) {
-    check(await sb.from("ingles_palavras").update({
-      reviews: w.reviews + 1, correct: w.correct + (ok ? 1 : 0), last_review: new Date().toISOString(),
-    }).eq("id", w.id));
+    await reviewWordSRS(w, ok); // study.js
   },
   async deleteWord(id) {
     check(await sb.from("ingles_palavras").delete().eq("id", id));
@@ -337,18 +340,21 @@ document.getElementById("logout").onclick = async () => {
 async function route() {
   closePopup();
   endPick();
+  stopPlayer();
   document.onkeydown = null;
   const h = location.hash.replace(/^#\/?/, "");
   const [view, arg] = h.split("/");
   document.querySelectorAll("[data-nav]").forEach((a) => {
-    a.classList.toggle("active", a.dataset.nav === (view === "read" ? "texts" : view || "texts"));
+    a.classList.toggle("active", a.dataset.nav === (view === "read" ? "texts" : view || "today"));
   });
+  window.scrollTo(0, 0);
   try {
     if (view === "read") return await viewReader(Number(arg));
+    if (view === "texts") return await viewTexts();
     if (view === "vocab") return await viewVocab();
-    if (view === "review") return await viewReview();
+    if (view === "review") return await viewReviewSRS();
     if (view === "ex") return await viewExercises();
-    return await viewTexts();
+    return await viewToday();
   } catch (e) {
     console.error(e);
     $app.innerHTML = `<p class="error">Algo deu errado: ${esc(e.message || e)}</p><p><a href="#/">Voltar</a></p>`;
@@ -371,10 +377,14 @@ async function viewTexts() {
       <label class="btn primary">＋ Enviar .txt
         <input id="upload" type="file" accept=".txt,text/plain" multiple hidden>
       </label>
-      <button class="btn" id="paste-btn">✎ Colar texto</button>
+      <button class="btn" id="paste-btn">✎ Colar texto / link</button>
       ${lastT ? `<a class="btn" href="#/read/${lastT.id}">Continuar: #${lastT.num} ${esc(lastT.titulo)}</a>` : ""}
     </div>
     <form class="paste" id="paste" hidden>
+      <div class="field"><label>Link de um artigo (opcional)</label>
+        <div class="row"><input id="p-url" type="url" placeholder="https://…" style="flex:1"><button class="btn" type="button" id="p-import">Importar</button></div>
+        <span class="muted small">O texto é extraído pelo serviço gratuito r.jina.ai. Revise antes de salvar.</span>
+      </div>
       <div class="field"><label>Título</label><input id="p-title" required></div>
       <div class="field"><label>Texto em inglês</label><textarea id="p-body" required></textarea></div>
       <div class="row" style="margin-top:10px"><button class="btn primary" type="submit">Salvar texto</button><button class="btn" type="button" id="p-cancel">Cancelar</button></div>
@@ -382,7 +392,7 @@ async function viewTexts() {
     ${texts.length ? `<ul class="text-list">${texts.map((t) => `
       <li class="text-item"><a href="#/read/${t.id}">
         <span class="num">#${t.num}</span>
-        <span class="spacer"><b>${esc(t.titulo)}</b></span>
+        <span class="spacer"><b>${esc(t.titulo)}</b><br><span class="lvl-line">${statsBadge(textStats(t.conteudo))}</span></span>
         <span class="muted small">${(t.conteudo.match(WORD_RE) || []).length} palavras</span>
       </a></li>`).join("")}</ul>`
     : `<div class="empty muted">Nenhum texto ainda. Envie um arquivo .txt ou cole um texto para começar.</div>`}
@@ -400,6 +410,35 @@ async function viewTexts() {
     const t = await db.addText(document.getElementById("p-title").value.trim(), document.getElementById("p-body").value);
     location.hash = `#/read/${t.id}`;
   });
+  const doImport = async (url) => {
+    const $btn = document.getElementById("p-import");
+    $btn.disabled = true;
+    $btn.textContent = "Importando…";
+    try {
+      const { title, text } = await importFromUrl(url);
+      if (title) document.getElementById("p-title").value = title;
+      document.getElementById("p-body").value = text;
+      toast(text ? "Texto importado — revise e salve" : "Não encontrei texto nessa página");
+    } catch (err) {
+      toast("Erro: " + err.message);
+    } finally {
+      $btn.disabled = false;
+      $btn.textContent = "Importar";
+    }
+  };
+  document.getElementById("p-import").onclick = () => {
+    const url = document.getElementById("p-url").value.trim();
+    if (url) doImport(url);
+  };
+  // conteúdo vindo do "Compartilhar" do celular
+  const shared = state.shared;
+  state.shared = null;
+  if (shared) {
+    $paste.hidden = false;
+    document.getElementById("p-title").value = shared.title || "";
+    if (shared.url) { document.getElementById("p-url").value = shared.url; if (!shared.text) doImport(shared.url); }
+    if (shared.text) document.getElementById("p-body").value = shared.text;
+  }
 }
 
 // ============================================================ leitor
@@ -424,17 +463,21 @@ async function viewReader(id) {
       <div class="row">
         <button class="btn sm" id="pick-btn" title="Selecionar uma expressão: toque na primeira e na última palavra">⇔ Expressão</button>
         <button class="btn sm" id="all-tr" title="Mostrar/ocultar a tradução de todas as frases">⤵ Traduzir tudo</button>
+        <button class="btn sm ${store("showNew") === "0" ? "" : "primary"}" id="new-btn" title="Destacar palavras que você ainda não conhece">◌ Novas</button>
         <button class="btn sm" id="font-dec" title="Diminuir fonte">A−</button>
         <button class="btn sm" id="font-inc" title="Aumentar fonte">A+</button>
         ${prev ? `<a class="btn sm" href="#/read/${prev.id}">← #${prev.num}</a>` : ""}
         ${next ? `<a class="btn sm" href="#/read/${next.id}">#${next.num} →</a>` : ""}
       </div>
     </div>
-    <article class="reader" id="reader"></article>
+    ${playerBarHtml()}
+    <article class="reader ${store("showNew") === "0" ? "" : "show-new"}" id="reader"></article>
+    <div class="finish" id="finish"></div>
     <div class="legend">
       <span class="l-saved">palavra salva</span>
       <span class="l-phrase">expressão salva</span>
       <span class="l-learned">já aprendida</span>
+      <span class="l-new">nova (não conhecida)</span>
       <span>Toque numa palavra para traduzir. Para uma expressão: arraste sobre as palavras,
         segure o dedo numa palavra e deslize, ou use ⇔ Expressão. ⤵ traduz a frase.</span>
     </div>
@@ -452,6 +495,12 @@ async function viewReader(id) {
   setupReaderInput(document.getElementById("reader"));
   document.getElementById("pick-btn").onclick = () => (pick.active ? endPick() : startPick(null));
   document.getElementById("all-tr").onclick = toggleAllTranslations;
+  setupPlayer();
+  document.getElementById("new-btn").onclick = (e) => {
+    const on = document.getElementById("reader").classList.toggle("show-new");
+    e.currentTarget.classList.toggle("primary", on);
+    store("showNew", on ? "1" : "0");
+  };
   document.getElementById("del-text").onclick = async (e) => {
     const b = e.currentTarget;
     if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Confirmar: excluir texto (o vocabulário fica)"; return; }
@@ -500,6 +549,7 @@ function renderText(content) {
     const el = document.createElement("p");
     const appendWords = (a, b) => {
       let last = a;
+      let first = true;
       for (const m of p.slice(a, b).matchAll(WORD_RE)) {
         const start = a + m.index;
         if (start > last) el.append(p.slice(last, start));
@@ -507,7 +557,8 @@ function renderText(content) {
         span.className = "w";
         span.textContent = m[0];
         span.dataset.i = state.toks.length;
-        state.toks.push({ el: span, norm: norm(m[0]), para: pi, start, end: start + m[0].length });
+        state.toks.push({ el: span, norm: norm(m[0]), raw: m[0], para: pi, start, end: start + m[0].length, sent: state.sents.length, first });
+        first = false;
         el.append(span);
         last = start + m[0].length;
       }
@@ -569,7 +620,7 @@ function highlight() {
   const toks = state.toks;
   if (!toks.length) return;
   for (const t of toks) {
-    t.el.classList.remove("saved", "phrase", "learned");
+    t.el.classList.remove("saved", "phrase", "learned", "new");
     delete t.el.dataset.wid;
   }
   const found = new Set();
@@ -582,7 +633,7 @@ function highlight() {
         const tk = toks[i + k];
         if (tk.para !== toks[i].para || tk.el.dataset.wid) { ok = false; break; }
         const want = ph.tokens[k];
-        if (!(tk.norm === want || ((k === 0 || k === n - 1) && forms(want).has(tk.norm)))) { ok = false; break; }
+        if (!(tk.norm === want || phraseSlotMatches(want, tk.norm) || ((k === 0 || k === n - 1) && forms(want).has(tk.norm)))) { ok = false; break; }
       }
       if (ok) {
         for (let k = 0; k < n; k++) mark(toks[i + k].el, ph.word, true);
@@ -595,8 +646,36 @@ function highlight() {
     const w = state.formIndex.get(t.norm);
     if (w) { mark(t.el, w, false); found.add(w.id); }
   }
+  const fresh = new Set();
+  for (const t of toks) {
+    if (t.el.dataset.wid) continue;
+    if (classifyToken(t.norm, t.raw, t.first) === "new") { t.el.classList.add("new"); fresh.add(baseForm(t.norm)); }
+  }
+  state.freshWords = [...fresh];
+  // estatísticas a partir do que está marcado na tela (inclui expressões)
+  let known = 0, saved = 0;
+  for (const t of toks) {
+    if (t.el.classList.contains("new")) continue;
+    if (t.el.dataset.wid && !t.el.classList.contains("learned")) saved++; else known++;
+  }
+  const st = { pct: toks.length ? Math.floor((100 * known) / toks.length) : 0, newTypes: fresh.size, saved: found.size };
   const stats = document.getElementById("reader-stats");
-  if (stats) stats.textContent = `${toks.length} palavras · ${found.size} do seu vocabulário aparecem aqui`;
+  if (stats) stats.innerHTML = `${statsBadge(st)} <span class="muted small">· ${toks.length} palavras · ${found.size} do vocabulário</span>`;
+  const $fin = document.getElementById("finish");
+  if ($fin) {
+    $fin.innerHTML = fresh.size
+      ? `<p class="small muted">Terminou a leitura? Marque as palavras que você não salvou como "conhecidas". Assim elas deixam de aparecer como novas e o app calcula melhor o nível de cada texto.</p>
+         <button class="btn ok" id="finish-btn">✓ Terminei: marcar ${fresh.size} palavra(s) não salvas como conhecidas</button>`
+      : `<p class="small ok-text">✓ Você conhece todas as palavras deste texto (exceto as que está estudando).</p>`;
+    const b = document.getElementById("finish-btn");
+    if (b) b.onclick = async () => {
+      if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = `Confirmar: marcar ${fresh.size} como conhecidas`; return; }
+      b.disabled = true;
+      const n = await addKnown(state.freshWords);
+      toast(`${n} palavra(s) marcadas como conhecidas`);
+      highlight();
+    };
+  }
 }
 
 function mark(el, w, phrase) {
@@ -858,6 +937,9 @@ async function openLookup(term, context, anchor, els, range) {
     <div class="field"><label>Notas</label><textarea id="f-notes" placeholder="opcional">${esc(existing?.notes || "")}</textarea></div>
     <div class="actions">
       <button class="btn primary" data-act="save">${existing ? "Atualizar / adicionar contexto" : "★ Salvar no vocabulário"}</button>
+      ${!existing && !term.includes(" ") ? (isKnownWord(norm(term))
+        ? `<button class="btn sm" data-act="unknown" title="Voltar a destacar como nova">Desmarcar conhecida</button>`
+        : `<button class="btn sm ok" data-act="known" title="Não destacar mais esta palavra como nova">✓ Já conheço</button>`) : ""}
       <a class="btn sm" target="_blank" rel="noopener" href="https://translate.google.com/?sl=en&tl=pt&text=${encodeURIComponent(term)}">Google Tradutor ↗</a>
     </div>
   `, anchor, els);
@@ -889,6 +971,13 @@ async function openLookup(term, context, anchor, els, range) {
       btn.classList.toggle("on", selPos.has(p));
     }
     if (act === "tr-ctx") translateContext(context);
+    if (act === "known" || act === "unknown") {
+      btn.disabled = true;
+      if (act === "known") await addKnown([term]); else await removeKnown(term);
+      highlight();
+      closePopup();
+      toast(act === "known" ? `“${term}” marcada como conhecida` : `“${term}” volta a aparecer como nova`);
+    }
     if (act === "ext-prev") lookupRange(i - 1, j);
     if (act === "ext-next") lookupRange(i, j + 1);
     if (act === "shr-start") lookupRange(i + 1, j);
@@ -958,6 +1047,7 @@ function openSaved(w, context, anchor) {
     }
     if (act === "learned") {
       await db.updateWord(w.id, { learned: !w.learned });
+      if (!w.learned && !w.term.includes(" ")) await addKnown([w.term]);
       await loadWords();
       highlight();
       closePopup();
@@ -1088,74 +1178,6 @@ function cardHtml(w) {
   </div>`;
 }
 
-// ============================================================ revisão (flashcards)
-async function viewReview() {
-  await loadWords();
-  // prioridade: menos acertos relativos (com um pouco de aleatoriedade)
-  const queue = state.words
-    .filter((w) => !w.learned)
-    .map((w) => ({ w, score: (w.correct + 1) / (w.reviews + 2) + Math.random() * 0.15 }))
-    .sort((a, b) => a.score - b.score)
-    .slice(0, 20)
-    .map((x) => x.w);
-  let i = 0, right = 0;
-
-  const show = () => {
-    if (!queue.length) {
-      $app.innerHTML = `<h1>Revisar</h1><div class="empty muted">Nada para revisar. Salve palavras enquanto lê um texto.</div>`;
-      return;
-    }
-    if (i >= queue.length) {
-      $app.innerHTML = `<h1>Revisar</h1><div class="flash"><div class="term">Fim da sessão 🎉</div>
-        <p>${right} de ${queue.length} lembradas.</p><div class="row"><button class="btn primary" id="again">Nova sessão</button><a class="btn" href="#/">Ir para os textos</a></div></div>`;
-      document.getElementById("again").onclick = viewReview;
-      return;
-    }
-    const w = queue[i];
-    const ctx = w.contexts.length ? w.contexts[Math.floor(Math.random() * w.contexts.length)] : null;
-    $app.innerHTML = `
-      <h1>Revisar</h1>
-      <div class="muted small">${i + 1} / ${queue.length} · Você lembra o significado?</div>
-      <div class="flash">
-        <div class="term">${esc(w.term)} <button class="btn sm" id="sp">🔊</button></div>
-        ${ctx ? `<div class="context">${markTerm(ctx.sentence, w.term)}<div class="ctx-src">${esc(ctx.source)}</div></div>` : ""}
-        <div class="answer" id="ans" hidden>
-          <div class="tr">${esc(w.translation || "—")}</div>
-          ${w.meaning ? `<p class="small">${esc(w.meaning)}</p>` : ""}
-          ${w.notes ? `<p class="small muted">${esc(w.notes)}</p>` : ""}
-        </div>
-        <div class="row" id="b1"><button class="btn primary" id="reveal">Mostrar resposta</button></div>
-        <div class="row" id="b2" hidden>
-          <button class="btn danger" id="no">✗ Não lembrei</button>
-          <button class="btn ok" id="yes">✓ Lembrei</button>
-          <button class="btn" id="learn">Já sei bem — marcar aprendida</button>
-        </div>
-      </div>`;
-    const reveal = () => { document.getElementById("ans").hidden = false; document.getElementById("b1").hidden = true; document.getElementById("b2").hidden = false; };
-    let busy = false;
-    const answer = async (ok, learned = false) => {
-      if (busy) return;
-      busy = true;
-      await db.reviewWord(w, ok);
-      if (learned) await db.updateWord(w.id, { learned: true });
-      if (ok) right++;
-      i++;
-      show();
-    };
-    document.getElementById("sp").onclick = () => speak(w.term);
-    document.getElementById("reveal").onclick = reveal;
-    document.getElementById("no").onclick = () => answer(false);
-    document.getElementById("yes").onclick = () => answer(true);
-    document.getElementById("learn").onclick = () => answer(true, true);
-    document.onkeydown = (e) => {
-      if (e.key === " " && !document.getElementById("b1").hidden) { e.preventDefault(); reveal(); }
-      else if (e.key === "1" && !document.getElementById("b2").hidden) answer(false);
-      else if (e.key === "2" && !document.getElementById("b2").hidden) answer(true);
-    };
-  };
-  show();
-}
-
 // ============================================================ exercícios
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
@@ -1210,6 +1232,8 @@ async function viewExercises() {
         <option value="mix">Misto</option>
         <option value="cloze">Completar frases</option>
         <option value="write">Criar frases</option>
+        <option value="translate">Traduzir (PT → EN)</option>
+        <option value="dictation">Ditado</option>
       </select>
       <select id="ex-n"><option value="5">5 itens</option><option value="10">10 itens</option><option value="20">20 itens</option></select>
       <button class="btn primary" id="ex-start">Recomeçar</button>
@@ -1236,13 +1260,15 @@ function runExercises(mode, n) {
     return;
   }
   const items = state.words
+    .filter((w) => mode === "write" || mode === "mix" || w.contexts.length)
     .map((w) => ({ w, score: (w.learned ? 0.4 : 0) + (w.correct + 1) / (w.reviews + 2) + Math.random() * 0.3 }))
     .sort((a, b) => a.score - b.score)
     .slice(0, n)
     .map(({ w }) => {
-      let type = mode === "mix" ? (Math.random() < 0.6 ? "cloze" : "write") : mode;
-      const cloze = type === "cloze" ? makeCloze(w) : null;
-      if (type === "cloze" && !cloze) type = "write"; // palavra sem frase de contexto
+      const cloze = makeCloze(w); // frase de contexto com a palavra (se houver)
+      let type = mode;
+      if (mode === "mix") type = cloze ? ["cloze", "cloze", "write", "translate", "dictation"][Math.floor(Math.random() * 5)] : "write";
+      if (type !== "write" && !cloze) type = "write"; // palavra sem frase de contexto
       return { w, type, cloze };
     });
   let k = 0, right = 0;
@@ -1264,6 +1290,8 @@ function runExercises(mode, n) {
     const it = items[k];
     const head = `<div class="muted small">${k + 1} / ${items.length}</div>`;
     if (it.type === "cloze") renderCloze($ex, head, it, next);
+    else if (it.type === "dictation") renderDictation($ex, head, it, next);
+    else if (it.type === "translate") renderTranslate($ex, head, it, next);
     else renderWrite($ex, head, it, next);
   };
   show();
@@ -1418,12 +1446,16 @@ async function start(session) {
   const $email = document.getElementById("user-email");
   $email.textContent = email.split("@")[0];
   $email.title = email;
-  await loadWords();
+  state.shared = takeSharedPayload();
+  await Promise.all([loadWords(), loadKnown(), loadDays()]);
   route();
 }
 
 window.addEventListener("hashchange", () => { if (started) route(); });
-sb.auth.onAuthStateChange((_event, session) => {
-  // adia para fora do callback (recomendação do supabase-js)
-  setTimeout(() => start(session), 0);
+// Começa só depois que todos os scripts (lemma.js, study.js) carregaram
+document.addEventListener("DOMContentLoaded", () => {
+  sb.auth.onAuthStateChange((_event, session) => {
+    // adia para fora do callback (recomendação do supabase-js)
+    setTimeout(() => start(session), 0);
+  });
 });
