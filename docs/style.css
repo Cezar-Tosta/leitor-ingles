@@ -222,3 +222,66 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; font-size:
   .popup::before { content: ""; display: block; width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: -6px auto 10px; }
   .flash .term { font-size: 28px; }
 }
+
+/* ------- classes gramaticais */
+:root {
+  --pos-noun: #2f6fdb; --pos-verb: #d0472f; --pos-adjective: #2e9e5b; --pos-adverb: #8a4fd0;
+  --pos-other: #7a746a; --pos-phrase: #b7791f;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --pos-noun: #7aa7ff; --pos-verb: #ff8a73; --pos-adjective: #5fd08f; --pos-adverb: #b98cff; --pos-other: #aaa398; --pos-phrase: #f0b54a; }
+}
+.pos-badge {
+  --c: var(--pos-other);
+  display: inline-block; padding: 1px 9px; border-radius: 10px; font: 600 12px/1.6 system-ui, sans-serif;
+  color: var(--c); border: 1px solid var(--c); background: transparent; white-space: nowrap;
+}
+.pos-noun { --c: var(--pos-noun); }
+.pos-verb { --c: var(--pos-verb); }
+.pos-adjective { --c: var(--pos-adjective); }
+.pos-adverb { --c: var(--pos-adverb); }
+.pos-phrase, .pos-idiom { --c: var(--pos-phrase); }
+.pos-line { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
+.pos-line .pos-badge { background: var(--c); color: var(--surface); border-color: var(--c); }
+.pos-group { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: start; margin-top: 8px; }
+.pos-group .chips { margin-top: 0; }
+.def-pos { margin: 8px 0 2px; }
+.pos-toggle { cursor: pointer; opacity: .55; }
+.pos-toggle.on { opacity: 1; background: var(--c); color: var(--surface); }
+.legend-freq { margin: 6px 0 0; }
+
+/* opções de tradução por frequência */
+.chip.f-high { font-weight: 700; }
+.chip.f-low { opacity: .6; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; opacity: 1; }
+
+/* ------- exercícios */
+.ex { text-align: left; }
+.ex h3 { margin: 4px 0 12px; font-size: 15px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.ex .term { font-size: 28px; }
+.ex-sentence { font-size: 20px; line-height: 2; margin: 8px 0 14px; }
+.blank {
+  font: inherit; padding: 0 4px; margin: 0 2px; border: 0; border-bottom: 2px solid var(--accent);
+  background: var(--accent-soft); border-radius: 4px 4px 0 0; text-align: center; max-width: 100%;
+}
+.blank.right { border-color: var(--ok); background: transparent; color: var(--ok); font-weight: 700; }
+.blank.wrong { border-color: var(--danger); background: transparent; color: var(--danger); text-decoration: line-through; }
+.ex-hints { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.ex-hints .tr { color: var(--accent); font-weight: 600; }
+.ex .row { justify-content: flex-start; margin-top: 12px; }
+.ex-choices { margin-top: 10px; }
+.ex-choices .chip { font-size: 15px; padding: 5px 14px; }
+.ex-fb { margin-top: 12px; }
+.ex-text { width: 100%; font: 18px/1.5 Georgia, serif; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); resize: vertical; }
+.ex-errs { padding-left: 18px; }
+.ex-errs li { margin: 6px 0; }
+.ex-prev { margin-top: 16px; }
+.ok-text { color: var(--ok); font-weight: 600; }
+.bad-text { color: var(--danger); font-weight: 600; }
+mark.err { background: transparent; color: inherit; text-decoration: underline wavy var(--danger); text-underline-offset: 3px; }
+.context.mine { border-left-color: var(--accent); }
+
+@media (max-width: 640px) {
+  .top nav a { padding: 6px 6px; font-size: 14px; }
+  .ex-sentence { font-size: 18px; }
+}

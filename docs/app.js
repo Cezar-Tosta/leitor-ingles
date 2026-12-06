@@ -60,17 +60,25 @@ function forms(w) {
   return f;
 }
 
-// Destaca o termo (e suas formas) dentro de uma frase
-function markTerm(sentence, term) {
+// Regex que encontra o termo (e suas formas) numa frase: grupo 2 = o trecho encontrado
+function termRegex(term) {
   const t = norm(term);
   let pattern;
   if (t.includes(" ")) {
-    pattern = t.split(/\s+/).map(reEsc).join("\\s+") + "\\w*";
+    const parts = t.split(/\s+/);
+    pattern = parts.map((p, k) => (k === 0 || k === parts.length - 1)
+      ? "(?:" + [...forms(p)].sort((a, b) => b.length - a.length).map(reEsc).join("|") + ")"
+      : reEsc(p)).join("\\s+");
   } else {
     pattern = [...forms(t)].sort((a, b) => b.length - a.length).map(reEsc).join("|");
   }
   pattern = pattern.replace(/'/g, "['’]");
-  const re = new RegExp(`(^|[^A-Za-zÀ-ÿ])(${pattern})(?![A-Za-zÀ-ÿ])`, "gi");
+  return new RegExp(`(^|[^A-Za-zÀ-ÿ])(${pattern})(?![A-Za-zÀ-ÿ])`, "gi");
+}
+
+// Destaca o termo (e suas formas) dentro de uma frase
+function markTerm(sentence, term) {
+  const re = termRegex(term);
   let out = "", last = 0;
   for (const m of sentence.matchAll(re)) {
     const s = m.index + m[1].length;
@@ -79,6 +87,23 @@ function markTerm(sentence, term) {
   }
   return out + esc(sentence.slice(last));
 }
+
+// ============================================================ classes gramaticais
+const POS_PT = {
+  noun: "substantivo", verb: "verbo", adjective: "adjetivo", adverb: "advérbio", pronoun: "pronome",
+  preposition: "preposição", conjunction: "conjunção", interjection: "interjeição", article: "artigo",
+  determiner: "determinante", "auxiliary verb": "verbo auxiliar", abbreviation: "abreviação",
+  prefix: "prefixo", suffix: "sufixo", phrase: "expressão", idiom: "expressão idiomática",
+  "phrasal verb": "phrasal verb", numeral: "numeral", particle: "partícula",
+};
+const POS_ALIAS = { exclamation: "interjection", number: "numeral", "proper noun": "noun" };
+const posKey = (p) => { const k = String(p || "").toLowerCase().trim(); return POS_ALIAS[k] || k; };
+const posLabel = (p) => POS_PT[posKey(p)] || posKey(p);
+const posClass = (p) => "pos-" + (posKey(p).split(" ").at(-1) || "other");
+const posBadge = (p, extra = "") => `<span class="pos-badge ${posClass(p)} ${extra}">${esc(posLabel(p))}</span>`;
+const posList = (s) => String(s || "").split(",").map(posKey).filter(Boolean);
+const posBadges = (s) => posList(s).map((p) => posBadge(p)).join(" ");
+const POS_COMMON = ["noun", "verb", "adjective", "adverb", "pronoun", "preposition", "conjunction", "phrasal verb", "idiom", "phrase"];
 
 // ============================================================ dados (Supabase)
 function check({ data, error }) {
@@ -105,8 +130,13 @@ const db = {
     check(await sb.from("ingles_textos").delete().eq("id", id));
   },
   async listWords() {
-    const rows = check(await sb.from("ingles_palavras").select("*, contexts:ingles_contextos(*)").order("created_at", { ascending: false }));
-    rows.forEach((w) => w.contexts.sort((a, b) => a.id - b.id));
+    const rows = check(await sb.from("ingles_palavras")
+      .select("*, contexts:ingles_contextos(*), frases:ingles_frases(*)")
+      .order("created_at", { ascending: false }));
+    rows.forEach((w) => {
+      w.contexts.sort((a, b) => a.id - b.id);
+      w.frases.sort((a, b) => a.id - b.id);
+    });
     return rows;
   },
   async saveWord(d) {
@@ -116,11 +146,11 @@ const db = {
     if (existing) {
       id = existing.id;
       const fields = {};
-      for (const k of ["translation", "meaning", "notes"]) if (d[k]) fields[k] = d[k];
+      for (const k of ["translation", "meaning", "notes", "pos"]) if (d[k]) fields[k] = d[k];
       if (Object.keys(fields).length) check(await sb.from("ingles_palavras").update(fields).eq("id", id));
     } else {
       const row = check(await sb.from("ingles_palavras").insert({
-        term, translation: d.translation || "", meaning: d.meaning || "", notes: d.notes || "",
+        term, translation: d.translation || "", meaning: d.meaning || "", notes: d.notes || "", pos: d.pos || "",
       }).select("id").single());
       id = row.id;
     }
@@ -144,6 +174,12 @@ const db = {
   },
   async deleteContext(id) {
     check(await sb.from("ingles_contextos").delete().eq("id", id));
+  },
+  async addFrase(palavraId, frase, traducao) {
+    check(await sb.from("ingles_frases").insert({ palavra_id: palavraId, frase, traducao: traducao || "" }));
+  },
+  async deleteFrase(id) {
+    check(await sb.from("ingles_frases").delete().eq("id", id));
   },
 };
 
@@ -180,11 +216,31 @@ async function fetchSentence(q) {
   return g.ok ? g : fetchMyMemory(q);
 }
 
+// Google com dicionário: traduções agrupadas por classe gramatical, das mais comuns às raras
+async function fetchGoogleDict(q) {
+  const params = new URLSearchParams([["client", "gtx"], ["sl", "en"], ["tl", "pt"], ["hl", "en"], ["dt", "t"], ["dt", "bd"], ["q", q]]);
+  const d = await getJson("https://translate.googleapis.com/translate_a/single?" + params);
+  const main = Array.isArray(d?.[0]) ? d[0].map((x) => x?.[0] || "").join("").trim() : "";
+  const byPos = (Array.isArray(d?.[1]) ? d[1] : []).map((g) => ({
+    pos: posKey(g[0]),
+    terms: (Array.isArray(g[2]) ? g[2] : (g[1] || []).map((t) => [t]))
+      .slice(0, 10)
+      .map((e) => ({ t: e[0], back: (e[1] || []).slice(0, 5), score: e[3] || 0 })),
+  })).filter((g) => g.terms.length);
+  return { main, byPos };
+}
+
 async function fetchTranslation(q) {
-  const m = await fetchMyMemory(q);
-  if (m.ok) return m;
-  const g = await fetchGoogle(q);
-  return g.ok ? { ...g, alternatives: m.alternatives } : m;
+  const [g, m] = await Promise.all([fetchGoogleDict(q), fetchMyMemory(q)]);
+  const main = g.main || m.main;
+  const key = (x) => norm(x).replace(/[.!?,;:]+$/, "").trim();
+  const seen = new Set([key(main), key(q), ...g.byPos.flatMap((x) => x.terms.map((t) => key(t.t)))]);
+  const alternatives = [];
+  for (const a of [m.main, ...m.alternatives]) {
+    const clean = String(a || "").replace(/[.!?,;:]+$/, "").trim();
+    if (clean && !seen.has(key(clean))) { seen.add(key(clean)); alternatives.push(clean); }
+  }
+  return { ok: !!main, main, byPos: g.byPos, alternatives: alternatives.slice(0, 6) };
 }
 
 async function fetchMyMemory(q) {
@@ -209,10 +265,12 @@ async function fetchDefinition(q) {
   for (const e of d) {
     phonetic ||= e.phonetic || (e.phonetics || []).find((p) => p.text)?.text || "";
     for (const m of e.meanings || []) {
-      meanings.push({
-        pos: m.partOfSpeech || "",
-        definitions: (m.definitions || []).slice(0, 3).map((x) => ({ definition: x.definition || "", example: x.example || "" })),
-      });
+      const pos = posKey(m.partOfSpeech);
+      let g = meanings.find((x) => x.pos === pos);
+      if (!g) meanings.push((g = { pos, definitions: [] }));
+      for (const x of m.definitions || []) {
+        if (g.definitions.length < 4) g.definitions.push({ definition: x.definition || "", example: x.example || "" });
+      }
     }
   }
   return { ok: true, phonetic, meanings: meanings.slice(0, 4) };
@@ -221,8 +279,8 @@ async function fetchDefinition(q) {
 async function lookup(q, withDef = true) {
   q = q.replace(/\s+/g, " ").trim().slice(0, 500);
   const [translation, definition] = await Promise.all([
-    withDef ? cachedLookup("tr", q, fetchTranslation) : cachedLookup("sent", q, fetchSentence),
-    withDef ? cachedLookup("def", q, fetchDefinition) : Promise.resolve(null),
+    withDef ? cachedLookup("tr2", q, fetchTranslation) : cachedLookup("sent", q, fetchSentence),
+    withDef ? cachedLookup("def2", q, fetchDefinition) : Promise.resolve(null),
   ]);
   return { translation, definition };
 }
@@ -289,6 +347,7 @@ async function route() {
     if (view === "read") return await viewReader(Number(arg));
     if (view === "vocab") return await viewVocab();
     if (view === "review") return await viewReview();
+    if (view === "ex") return await viewExercises();
     return await viewTexts();
   } catch (e) {
     console.error(e);
@@ -745,6 +804,13 @@ function summarizeDefs(def) {
 
 const sourceLabel = () => (state.text ? `#${state.text.num} ${state.text.titulo}` : "");
 
+// Opção de tradução: negrito = comum, claro = rara; dica mostra as palavras inglesas equivalentes
+function trChip(text, pos, score, back) {
+  const freq = score >= 0.03 ? "f-high" : score >= 0.002 ? "f-mid" : "f-low";
+  const title = back?.length ? `title="${esc(back.join(", "))}"` : "";
+  return `<button class="chip ${freq}" data-act="pick" data-v="${esc(text)}" data-pos="${esc(pos)}" ${title}>${esc(text)}</button>`;
+}
+
 async function openLookup(term, context, anchor, els, range) {
   const existing = state.words.find((w) => norm(w.term) === norm(term));
   showPopup(`<span class="term">${esc(term)}</span><div class="loading">Consultando…</div>`, anchor, els);
@@ -754,6 +820,10 @@ async function openLookup(term, context, anchor, els, range) {
   const [i, j] = range || [];
   const canPrev = range && i > 0 && state.toks[i - 1].para === state.toks[i].para;
   const canNext = range && j < state.toks.length - 1 && state.toks[j + 1].para === state.toks[j].para;
+  // classes gramaticais encontradas (tradutor + dicionário) e as já escolhidas
+  const allPos = [...new Set([...(tr.byPos || []).map((g) => g.pos), ...(def.meanings || []).map((m) => posKey(m.pos))].filter(Boolean))];
+  const selPos = new Set(existing?.pos ? posList(existing.pos) : allPos.length === 1 ? allPos : []);
+  const posChoices = [...new Set([...allPos, ...selPos, ...(term.includes(" ") ? ["phrase", "phrasal verb", "idiom"] : ["noun", "verb", "adjective", "adverb"])])];
   showPopup(`
     <div><span class="term">${esc(term)}</span> <span class="phon">${esc(def.phonetic || "")}</span>
       <button class="btn sm" data-act="speak" title="Ouvir">🔊</button></div>
@@ -764,15 +834,25 @@ async function openLookup(term, context, anchor, els, range) {
       <button class="btn sm" data-act="shr-end" title="Tirar a última palavra">→−</button>` : ""}
       <button class="btn sm" data-act="ext-next" ${canNext ? "" : "disabled"} title="Incluir a próxima palavra">→＋</button>
     </div>` : ""}
+    ${allPos.length ? `<div class="pos-line">${allPos.map((p) => posBadge(p)).join(" ")}</div>` : ""}
     <h4>Tradução</h4>
     <div class="tr-main">${esc(tr.main || "—")}</div>
-    ${tr.alternatives?.length ? `<div class="chips">${tr.alternatives.map((a) => `<button class="chip" data-act="pick" data-v="${esc(a)}">${esc(a)}</button>`).join("")}</div>` : ""}
+    ${(tr.byPos || []).map((g) => `
+      <div class="pos-group">${posBadge(g.pos)}
+        <div class="chips">${g.terms.map((t) => trChip(t.t, g.pos, t.score, t.back)).join("")}</div>
+      </div>`).join("")}
+    ${tr.alternatives?.length ? `<div class="pos-group"><span class="pos-badge pos-other">outras</span>
+      <div class="chips">${tr.alternatives.map((a) => trChip(a, "", 0.01, [])).join("")}</div></div>` : ""}
+    ${tr.byPos?.length ? `<p class="muted small legend-freq">Toque nas opções para montar a tradução. <b>Negrito</b> = mais comum · claro = rara.</p>` : ""}
     ${offline ? `<p class="muted small">Sem resposta dos serviços de tradução (está sem internet?). Você pode digitar a tradução abaixo.</p>` : ""}
     ${def.meanings?.length ? `<h4>Significado (inglês)</h4>${def.meanings.map((m) => `
-      <div class="pos">${esc(m.pos)}</div>
+      <div class="def-pos">${posBadge(m.pos)}</div>
       <ol class="defs">${m.definitions.map((d) => `<li>${esc(d.definition)}${d.example ? `<br><span class="example">“${esc(d.example)}”</span>` : ""}</li>`).join("")}</ol>`).join("")}` : ""}
     ${context ? `<h4>Contexto</h4><div class="context">${markTerm(context, term)}</div>
       <button class="btn sm" data-act="tr-ctx">Traduzir frase</button><div id="ctx-tr" class="muted small"></div>` : ""}
+    <div class="field"><label>Classe gramatical neste contexto</label>
+      <div class="chips" id="f-pos">${posChoices.map((p) => `<button class="pos-badge ${posClass(p)} pos-toggle ${selPos.has(p) ? "on" : ""}" data-act="pos" data-p="${esc(p)}">${esc(posLabel(p))}</button>`).join("")}</div>
+    </div>
     <div class="field"><label>Tradução para salvar</label><input id="f-tr" value="${esc(existing?.translation || tr.main || "")}"></div>
     <div class="field"><label>Significado</label><textarea id="f-mean">${esc(existing?.meaning || summarizeDefs(def))}</textarea></div>
     <div class="field"><label>Notas</label><textarea id="f-notes" placeholder="opcional">${esc(existing?.notes || "")}</textarea></div>
@@ -788,7 +868,26 @@ async function openLookup(term, context, anchor, els, range) {
     if (!act || btn.disabled) return;
     if (act === "close") closePopup();
     if (act === "speak") speak(term);
-    if (act === "pick") document.getElementById("f-tr").value = btn.dataset.v;
+    if (act === "pick") {
+      // monta a tradução: toca para incluir/remover a opção
+      const $tr = document.getElementById("f-tr");
+      const v = btn.dataset.v;
+      let parts = $tr.value.split(/\s*[,;]\s*/).filter(Boolean);
+      if (!btn.classList.contains("on") && !$popup.querySelector(".chip.on")) parts = []; // 1º toque substitui a sugestão
+      const has = parts.some((x) => norm(x) === norm(v));
+      parts = has ? parts.filter((x) => norm(x) !== norm(v)) : [...parts, v];
+      $tr.value = parts.join(", ");
+      $popup.querySelectorAll(".chip").forEach((c) => c.classList.toggle("on", parts.some((x) => norm(x) === norm(c.dataset.v))));
+      if (!has && btn.dataset.pos) {
+        selPos.add(btn.dataset.pos);
+        $popup.querySelector(`.pos-toggle[data-p="${CSS.escape(btn.dataset.pos)}"]`)?.classList.add("on");
+      }
+    }
+    if (act === "pos") {
+      const p = btn.dataset.p;
+      if (selPos.has(p)) selPos.delete(p); else selPos.add(p);
+      btn.classList.toggle("on", selPos.has(p));
+    }
     if (act === "tr-ctx") translateContext(context);
     if (act === "ext-prev") lookupRange(i - 1, j);
     if (act === "ext-next") lookupRange(i, j + 1);
@@ -801,6 +900,7 @@ async function openLookup(term, context, anchor, els, range) {
         translation: document.getElementById("f-tr").value.trim(),
         meaning: document.getElementById("f-mean").value.trim(),
         notes: document.getElementById("f-notes").value.trim(),
+        pos: [...selPos].join(", "),
         context,
         source: sourceLabel(),
       });
@@ -826,6 +926,7 @@ function openSaved(w, context, anchor) {
     <div><span class="term">${esc(w.term)}</span>
       <button class="btn sm" data-act="speak" title="Ouvir">🔊</button>
       ${w.learned ? `<span class="muted small">✓ aprendida</span>` : ""}</div>
+    ${w.pos ? `<div class="pos-line">${posBadges(w.pos)}</div>` : ""}
     <h4>Tradução</h4><div class="tr-main">${esc(w.translation || "—")}</div>
     ${w.meaning ? `<h4>Significado</h4><div>${esc(w.meaning)}</div>` : ""}
     ${w.notes ? `<h4>Notas</h4><div>${esc(w.notes)}</div>` : ""}
@@ -925,6 +1026,8 @@ async function viewVocab() {
       return;
     }
     if (act === "cancel") return render();
+    if (act === "card-pos") return btn.classList.toggle("on");
+    if (act === "del-frase") await db.deleteFrase(Number(btn.dataset.fid));
     if (act === "del") {
       if (btn.dataset.confirm !== "1") { btn.dataset.confirm = "1"; btn.textContent = "Confirmar exclusão"; return; }
       await db.deleteWord(w.id);
@@ -936,6 +1039,7 @@ async function viewVocab() {
         translation: card.querySelector("[name=tr]").value.trim(),
         meaning: card.querySelector("[name=mean]").value.trim(),
         notes: card.querySelector("[name=notes]").value.trim(),
+        pos: [...card.querySelectorAll(".pos-toggle.on")].map((b) => b.dataset.p).join(", "),
       });
     }
     await loadWords();
@@ -954,6 +1058,7 @@ function cardHtml(w) {
       <span class="spacer"></span>
       <span class="muted small">${w.reviews ? `${w.reviews} revisões · ${pct}% acertos` : "nunca revisada"}</span>
     </div>
+    ${w.pos ? `<div class="pos-line">${posBadges(w.pos)}</div>` : ""}
     <div class="view">
       ${w.meaning ? `<div class="small">${esc(w.meaning)}</div>` : ""}
       ${w.notes ? `<div class="small"><b>Notas:</b> ${esc(w.notes)}</div>` : ""}
@@ -961,8 +1066,15 @@ function cardHtml(w) {
         <div class="context small">${markTerm(c.sentence, w.term)}
           <div class="ctx-src">${esc(c.source)} <button class="btn sm danger" data-act="del-ctx" data-cid="${c.id}" title="Remover contexto">×</button></div>
         </div>`).join("")}
+      ${w.frases?.length ? `<div class="small muted" style="margin-top:8px">✍ Minhas frases</div>${w.frases.map((f) => `
+        <div class="context small mine">${markTerm(f.frase, w.term)}
+          <div class="ctx-src">${esc(f.traducao)} <button class="btn sm danger" data-act="del-frase" data-fid="${f.id}" title="Remover frase">×</button></div>
+        </div>`).join("")}` : ""}
     </div>
     <div class="edit" hidden>
+      <div class="field"><label>Classe gramatical</label>
+        <div class="chips">${[...new Set([...POS_COMMON, ...posList(w.pos)])].map((p) => `<button class="pos-badge ${posClass(p)} pos-toggle ${posList(w.pos).includes(p) ? "on" : ""}" data-act="card-pos" data-p="${esc(p)}">${esc(posLabel(p))}</button>`).join("")}</div>
+      </div>
       <div class="field"><label>Tradução</label><input name="tr" value="${esc(w.translation)}"></div>
       <div class="field"><label>Significado</label><textarea name="mean">${esc(w.meaning)}</textarea></div>
       <div class="field"><label>Notas</label><textarea name="notes">${esc(w.notes)}</textarea></div>
@@ -1042,6 +1154,253 @@ async function viewReview() {
     };
   };
   show();
+}
+
+// ============================================================ exercícios
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// Corretor gramatical (LanguageTool, serviço público gratuito)
+async function grammarCheck(text) {
+  try {
+    const r = await fetch("https://api.languagetool.org/v2/check", {
+      method: "POST",
+      body: new URLSearchParams({ text, language: "en-US", motherTongue: "pt-BR" }),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return (d.matches || []).map((m) => ({
+      msg: m.message, offset: m.offset, length: m.length,
+      bad: text.substr(m.offset, m.length),
+      fixes: (m.replacements || []).slice(0, 3).map((x) => x.value),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function markErrors(text, errs) {
+  let out = "", last = 0;
+  for (const e of [...errs].sort((a, b) => a.offset - b.offset)) {
+    if (e.offset < last) continue;
+    out += esc(text.slice(last, e.offset)) + `<mark class="err">${esc(text.substr(e.offset, e.length) || "␣")}</mark>`;
+    last = e.offset + e.length;
+  }
+  return out + esc(text.slice(last));
+}
+
+// Lacuna: acha o termo numa das frases de contexto
+function makeCloze(w) {
+  for (const c of shuffle([...w.contexts])) {
+    const m = termRegex(w.term).exec(c.sentence);
+    if (m) {
+      const s = m.index + m[1].length;
+      return { sentence: c.sentence, source: c.source, before: c.sentence.slice(0, s), answer: m[2], after: c.sentence.slice(s + m[2].length) };
+    }
+  }
+  return null;
+}
+
+async function viewExercises() {
+  await loadWords();
+  $app.innerHTML = `
+    <h1>Exercícios</h1>
+    <p class="muted">Pratique as palavras salvas: complete as frases onde você as encontrou ou crie frases suas.</p>
+    <div class="filters">
+      <select id="ex-mode">
+        <option value="mix">Misto</option>
+        <option value="cloze">Completar frases</option>
+        <option value="write">Criar frases</option>
+      </select>
+      <select id="ex-n"><option value="5">5 itens</option><option value="10">10 itens</option><option value="20">20 itens</option></select>
+      <button class="btn primary" id="ex-start">Recomeçar</button>
+    </div>
+    <div id="ex"></div>`;
+  const $mode = document.getElementById("ex-mode"), $n = document.getElementById("ex-n");
+  $mode.value = store("exMode") || "mix";
+  $n.value = store("exN") || "10";
+  const start = () => {
+    store("exMode", $mode.value);
+    store("exN", $n.value);
+    runExercises($mode.value, Number($n.value));
+  };
+  document.getElementById("ex-start").onclick = start;
+  $mode.onchange = start;
+  $n.onchange = start;
+  start();
+}
+
+function runExercises(mode, n) {
+  const $ex = document.getElementById("ex");
+  if (!state.words.length) {
+    $ex.innerHTML = `<div class="empty muted">Salve algumas palavras durante a leitura para gerar exercícios.</div>`;
+    return;
+  }
+  const items = state.words
+    .map((w) => ({ w, score: (w.learned ? 0.4 : 0) + (w.correct + 1) / (w.reviews + 2) + Math.random() * 0.3 }))
+    .sort((a, b) => a.score - b.score)
+    .slice(0, n)
+    .map(({ w }) => {
+      let type = mode === "mix" ? (Math.random() < 0.6 ? "cloze" : "write") : mode;
+      const cloze = type === "cloze" ? makeCloze(w) : null;
+      if (type === "cloze" && !cloze) type = "write"; // palavra sem frase de contexto
+      return { w, type, cloze };
+    });
+  let k = 0, right = 0;
+
+  const next = (ok) => {
+    if (ok) right++;
+    k++;
+    show();
+  };
+  const show = () => {
+    document.onkeydown = null;
+    if (k >= items.length) {
+      $ex.innerHTML = `<div class="flash"><div class="term">Fim dos exercícios 🎉</div>
+        <p>${right} de ${items.length} certos.</p>
+        <div class="row"><button class="btn primary" id="again">Mais exercícios</button><a class="btn" href="#/vocab">Ver vocabulário</a></div></div>`;
+      document.getElementById("again").onclick = () => runExercises(mode, n);
+      return;
+    }
+    const it = items[k];
+    const head = `<div class="muted small">${k + 1} / ${items.length}</div>`;
+    if (it.type === "cloze") renderCloze($ex, head, it, next);
+    else renderWrite($ex, head, it, next);
+  };
+  show();
+}
+
+function renderCloze($ex, head, { w, cloze }, next) {
+  const width = Math.max(4, cloze.answer.length + 1);
+  $ex.innerHTML = `
+    <div class="flash ex">
+      ${head}
+      <h3>Complete a frase</h3>
+      <div class="context ex-sentence">${esc(cloze.before)}<input id="ans" class="blank" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:${width}ch">${esc(cloze.after)}</div>
+      <div class="ex-hints">${posBadges(w.pos)} <span class="tr">${esc(w.translation || "")}</span></div>
+      <div class="row">
+        <button class="btn sm" id="hint">💡 Dica</button>
+        <button class="btn sm" id="opts">Mostrar opções</button>
+        <button class="btn sm" id="sp">🔊 Ouvir frase</button>
+      </div>
+      <div class="chips ex-choices" id="choices"></div>
+      <div id="fb" class="ex-fb"></div>
+      <div class="row"><button class="btn primary" id="check">Verificar</button></div>
+    </div>`;
+  const $ans = document.getElementById("ans");
+  const $check = document.getElementById("check");
+  $ans.focus();
+  let hints = 0, done = false, ok = false;
+  document.getElementById("hint").onclick = () => {
+    hints = Math.min(hints + 1, cloze.answer.length);
+    $ans.placeholder = cloze.answer.slice(0, hints) + "…";
+    $ans.focus();
+  };
+  document.getElementById("opts").onclick = (e) => {
+    e.currentTarget.disabled = true;
+    const others = shuffle(state.words.filter((x) => x.id !== w.id).map((x) => x.term)).slice(0, 3);
+    document.getElementById("choices").innerHTML = shuffle([cloze.answer, ...others])
+      .map((o) => `<button class="chip" data-v="${esc(o)}">${esc(o)}</button>`).join("");
+  };
+  document.getElementById("choices").onclick = (e) => {
+    const c = e.target.closest(".chip");
+    if (c && !done) { $ans.value = c.dataset.v; $check.click(); }
+  };
+  document.getElementById("sp").onclick = () => speak(cloze.sentence);
+  $check.onclick = async () => {
+    if (done) return next(ok);
+    const user = norm($ans.value).replace(/\s+/g, " ").trim();
+    if (!user) return $ans.focus();
+    done = true;
+    const exact = user === norm(cloze.answer);
+    const base = !exact && (user === norm(w.term) || forms(norm(w.term)).has(user));
+    ok = exact || base;
+    $ans.disabled = true;
+    $ans.classList.add(ok ? "right" : "wrong");
+    const fb = document.getElementById("fb");
+    fb.innerHTML = `
+      <p class="${ok ? "ok-text" : "bad-text"}">${exact ? "✓ Correto!" : base ? `✓ Quase! Na frase, a forma usada é <b>${esc(cloze.answer)}</b>.` : `✗ A resposta era <b>${esc(cloze.answer)}</b>.`}</p>
+      <div class="context">${markTerm(cloze.sentence, w.term)}<div class="ctx-src">${esc(cloze.source)}</div></div>
+      <p class="small muted" id="fb-tr">traduzindo…</p>`;
+    $check.textContent = "Próximo →";
+    $check.focus();
+    db.reviewWord(w, ok);
+    const d = await lookup(cloze.sentence, false);
+    const $tr = document.getElementById("fb-tr");
+    if ($tr) $tr.textContent = d.translation?.main || "";
+  };
+  $ans.addEventListener("keydown", (e) => { if (e.key === "Enter") $check.click(); });
+}
+
+function renderWrite($ex, head, { w }, next) {
+  $ex.innerHTML = `
+    <div class="flash ex">
+      ${head}
+      <h3>Crie uma frase</h3>
+      <div class="term">${esc(w.term)} <button class="btn sm" id="sp">🔊</button></div>
+      <div class="ex-hints">${posBadges(w.pos)} <span class="tr">${esc(w.translation || "")}</span></div>
+      ${w.meaning ? `<p class="small muted">${esc(w.meaning)}</p>` : ""}
+      <p class="small">Escreva uma frase em inglês usando <b>${esc(w.term)}</b>. Pode flexionar (plural, passado, -ing…).</p>
+      <textarea id="txt" class="ex-text" rows="3" placeholder="Your sentence…" autocapitalize="sentences"></textarea>
+      <div id="fb" class="ex-fb"></div>
+      <div class="row">
+        <button class="btn primary" id="check">Verificar</button>
+        ${w.contexts.length ? `<button class="btn" id="model">Ver exemplo</button>` : ""}
+        <button class="btn" id="skip">Pular</button>
+      </div>
+      <div id="model-box"></div>
+      ${w.frases?.length ? `<details class="small ex-prev"><summary>Suas frases anteriores (${w.frases.length})</summary>
+        ${w.frases.map((f) => `<div class="context mine">${markTerm(f.frase, w.term)}<div class="ctx-src">${esc(f.traducao)}</div></div>`).join("")}</details>` : ""}
+    </div>`;
+  const $txt = document.getElementById("txt");
+  const $check = document.getElementById("check");
+  const $fb = document.getElementById("fb");
+  $txt.focus();
+  let verdict = null; // { ok, translation } da última verificação
+  let reviewed = false;
+  const finish = async (save) => {
+    const ok = !!verdict?.ok;
+    if (!reviewed) { reviewed = true; db.reviewWord(w, ok); }
+    if (save) await db.addFrase(w.id, $txt.value.trim(), verdict?.translation || "");
+    next(ok);
+  };
+  document.getElementById("sp").onclick = () => speak(w.term);
+  document.getElementById("skip").onclick = () => next(false);
+  const $model = document.getElementById("model");
+  if ($model) $model.onclick = () => {
+    const c = w.contexts[Math.floor(Math.random() * w.contexts.length)];
+    document.getElementById("model-box").innerHTML = `<div class="context small">${markTerm(c.sentence, w.term)}<div class="ctx-src">${esc(c.source)}</div></div>`;
+  };
+  $txt.addEventListener("input", () => { if (verdict) { $check.textContent = "Verificar de novo"; $check.dataset.mode = "check"; } });
+  $txt.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $check.click(); });
+
+  $check.onclick = async () => {
+    if ($check.dataset.mode === "save") return finish(true);
+    const text = $txt.value.trim();
+    if (!text) return $txt.focus();
+    $check.disabled = true;
+    $fb.innerHTML = `<p class="muted">Verificando…</p>`;
+    const used = termRegex(w.term).test(text);
+    const [errs, tr] = await Promise.all([grammarCheck(text), lookup(text, false)]);
+    $check.disabled = false;
+    const translation = tr.translation?.main || "";
+    verdict = { ok: used && Array.isArray(errs) && errs.length === 0, translation };
+    $fb.innerHTML = `
+      <p class="${used ? "ok-text" : "bad-text"}">${used ? `✓ Você usou <b>${esc(w.term)}</b>.` : `⚠ Sua frase não usa <b>${esc(w.term)}</b> (nem uma forma dela).`}</p>
+      ${errs === null ? `<p class="muted small">Corretor indisponível agora (sem internet ou limite atingido).</p>`
+        : errs.length === 0 ? `<p class="ok-text">✓ O corretor não encontrou erros.</p>`
+        : `<div class="context">${markErrors(text, errs)}</div>
+           <ul class="ex-errs">${errs.map((e, idx) => `<li><b>“${esc(e.bad)}”</b> ${e.fixes.length ? `→ ${e.fixes.map((f) => `<button class="chip" data-fix="${idx}" data-v="${esc(f)}">${esc(f) || "(remover)"}</button>`).join(" ")}` : ""}<br><span class="muted small">${esc(e.msg)}</span></li>`).join("")}</ul>`}
+      ${translation ? `<p class="small">Em português, sua frase fica: <i>“${esc(translation)}”</i><br><span class="muted">É isso que você quis dizer?</span></p>` : ""}`;
+    $check.textContent = "💾 Salvar frase e continuar";
+    $check.dataset.mode = "save";
+    // aplicar correção sugerida
+    $fb.querySelectorAll("[data-fix]").forEach((b) => b.addEventListener("click", () => {
+      const e = errs[Number(b.dataset.fix)];
+      $txt.value = text.slice(0, e.offset) + b.dataset.v + text.slice(e.offset + e.length);
+      $txt.dispatchEvent(new Event("input"));
+      $check.click();
+    }));
+  };
 }
 
 // ============================================================ início
