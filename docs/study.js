@@ -501,18 +501,31 @@ function speakSentence(text, rate) {
 }
 
 // ============================================================ exercício: ditado
+// Trecho curto do contexto para o ditado: o termo + vizinhos, no máximo `max` palavras
+function dictationSnippet(cloze, max = 3) {
+  const W = /[A-Za-zÀ-ÿ0-9]+(?:['’][A-Za-zÀ-ÿ]+)?/g;
+  const out = cloze.answer.match(W) || [cloze.answer];
+  const before = cloze.before.match(W) || [], after = cloze.after.match(W) || [];
+  let b = before.length - 1, a = 0, turn = 0;
+  while (out.length < max && (b >= 0 || a < after.length)) {
+    if ((turn++ % 2 === 0 && b >= 0) || a >= after.length) out.unshift(before[b--]);
+    else out.push(after[a++]);
+  }
+  return out.join(" ");
+}
+
 function renderDictation($ex, head, { w, cloze }, next) {
-  const sentence = cloze.sentence;
+  const sentence = dictationSnippet(cloze);
   $ex.innerHTML = `
     <div class="flash ex">
       ${head}
       <h3>Ditado</h3>
-      <p class="small">Ouça e escreva a frase inteira. Ela contém <b>${esc(w.term)}</b>.</p>
+      <p class="small">Ouça e escreva o trecho (até 3 palavras). Ele contém <b>${esc(w.term)}</b>.</p>
       <div class="row">
         <button class="btn primary" id="play">🔊 Ouvir</button>
         <button class="btn" id="slow">🐢 Devagar</button>
       </div>
-      <textarea id="txt" class="ex-text" rows="3" placeholder="Escreva o que ouviu…" autocapitalize="sentences" autocorrect="off" spellcheck="false"></textarea>
+      <input id="txt" class="ex-text" placeholder="Escreva o que ouviu…" autocapitalize="off" autocorrect="off" spellcheck="false">
       <div id="fb" class="ex-fb"></div>
       <div class="row"><button class="btn primary" id="check">Verificar</button><button class="btn" id="skip">Pular</button></div>
     </div>`;
@@ -534,7 +547,8 @@ function renderDictation($ex, head, { w, cloze }, next) {
       <p class="${ok ? "ok-text" : "bad-text"}">${ok ? "✓" : "✗"} ${pct}% das palavras certas</p>
       <div class="context diff">${diffHtml(sentence, d)}</div>
       ${d.extra.length ? `<p class="small muted">Palavras a mais ou escritas diferente: ${d.extra.map((x) => `<s>${esc(x)}</s>`).join(" ")}</p>` : ""}
-      <p class="small muted" id="fb-tr">traduzindo…</p>`;
+      <p class="small muted" id="fb-tr">traduzindo…</p>
+      <p class="small muted ctx-src">Frase completa: ${esc(cloze.sentence)}</p>`;
     $check.textContent = "Próximo →";
     $txt.disabled = true;
     reviewWordSRS(w, ok);

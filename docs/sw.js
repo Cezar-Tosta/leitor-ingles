@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar o app e abrir a casca offline.
 // Estratégia "rede primeiro": quando há internet, sempre usa a versão mais nova do site.
-const CACHE = "leitor-v1";
+const CACHE = "leitor-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "study.js", "lemma.js", "config.js", "manifest.json", "icon-192.png"];
 
 self.addEventListener("install", (e) => {
