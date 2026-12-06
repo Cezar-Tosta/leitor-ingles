@@ -15,7 +15,6 @@ const state = {
 
 const $app = document.getElementById("app");
 const $popup = document.getElementById("popup");
-const $selBtn = document.getElementById("sel-btn");
 const WORD_RE = /[A-Za-zÀ-ÿ]+(?:['’][A-Za-zÀ-ÿ]+)*/g;
 
 // ============================================================ utilidades
@@ -169,10 +168,30 @@ async function cachedLookup(kind, q, fetcher) {
   return data;
 }
 
+// Google Tradutor (endpoint público "gtx"): ótimo para frases
+async function fetchGoogle(q) {
+  const d = await getJson("https://translate.googleapis.com/translate_a/single?" + new URLSearchParams({ client: "gtx", sl: "en", tl: "pt", dt: "t", q }));
+  const main = Array.isArray(d?.[0]) ? d[0].map((x) => x?.[0] || "").join("").trim() : "";
+  return { ok: !!main, main, alternatives: [] };
+}
+
+async function fetchSentence(q) {
+  const g = await fetchGoogle(q);
+  return g.ok ? g : fetchMyMemory(q);
+}
+
 async function fetchTranslation(q) {
+  const m = await fetchMyMemory(q);
+  if (m.ok) return m;
+  const g = await fetchGoogle(q);
+  return g.ok ? { ...g, alternatives: m.alternatives } : m;
+}
+
+async function fetchMyMemory(q) {
   const d = await getJson("https://api.mymemory.translated.net/get?" + new URLSearchParams({ q, langpair: "en|pt-br" }));
   if (!d || d.notFound) return { ok: false, main: "", alternatives: [] };
-  const main = d.responseData?.translatedText || "";
+  let main = d.responseData?.translatedText || "";
+  if (/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(main) || d.responseStatus === 429) main = "";
   const alts = [];
   for (const m of d.matches || []) {
     const t = String(m.translation || "").trim();
@@ -202,7 +221,7 @@ async function fetchDefinition(q) {
 async function lookup(q, withDef = true) {
   q = q.replace(/\s+/g, " ").trim().slice(0, 500);
   const [translation, definition] = await Promise.all([
-    cachedLookup("tr", q, fetchTranslation),
+    withDef ? cachedLookup("tr", q, fetchTranslation) : cachedLookup("sent", q, fetchSentence),
     withDef ? cachedLookup("def", q, fetchDefinition) : Promise.resolve(null),
   ]);
   return { translation, definition };
@@ -259,7 +278,7 @@ document.getElementById("logout").onclick = async () => {
 // ============================================================ roteamento
 async function route() {
   closePopup();
-  $selBtn.hidden = true;
+  endPick();
   document.onkeydown = null;
   const h = location.hash.replace(/^#\/?/, "");
   const [view, arg] = h.split("/");
@@ -344,6 +363,8 @@ async function viewReader(id) {
         <div class="muted small" id="reader-stats"></div>
       </div>
       <div class="row">
+        <button class="btn sm" id="pick-btn" title="Selecionar uma expressão: toque na primeira e na última palavra">⇔ Expressão</button>
+        <button class="btn sm" id="all-tr" title="Mostrar/ocultar a tradução de todas as frases">⤵ Traduzir tudo</button>
         <button class="btn sm" id="font-dec" title="Diminuir fonte">A−</button>
         <button class="btn sm" id="font-inc" title="Aumentar fonte">A+</button>
         ${prev ? `<a class="btn sm" href="#/read/${prev.id}">← #${prev.num}</a>` : ""}
@@ -355,7 +376,8 @@ async function viewReader(id) {
       <span class="l-saved">palavra salva</span>
       <span class="l-phrase">expressão salva</span>
       <span class="l-learned">já aprendida</span>
-      <span>· Toque numa palavra ou selecione várias para traduzir.</span>
+      <span>Toque numa palavra para traduzir. Para uma expressão: arraste sobre as palavras,
+        segure o dedo numa palavra e deslize, ou use ⇔ Expressão. ⤵ traduz a frase.</span>
     </div>
     <div class="row" style="margin-top:24px">
       <span class="spacer"></span>
@@ -368,7 +390,9 @@ async function viewReader(id) {
   setFont(Number(store("fontSize")) || 20);
   document.getElementById("font-dec").onclick = () => setFont(getFont() - 1);
   document.getElementById("font-inc").onclick = () => setFont(getFont() + 1);
-  document.getElementById("reader").addEventListener("click", onReaderClick);
+  setupReaderInput(document.getElementById("reader"));
+  document.getElementById("pick-btn").onclick = () => (pick.active ? endPick() : startPick(null));
+  document.getElementById("all-tr").onclick = toggleAllTranslations;
   document.getElementById("del-text").onclick = async (e) => {
     const b = e.currentTarget;
     if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Confirmar: excluir texto (o vocabulário fica)"; return; }
@@ -384,29 +408,101 @@ function setFont(px) {
   store("fontSize", String(px));
 }
 
+// Abreviações que não encerram frase
+const ABBR = new Set(["mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "e.g", "i.e", "prof", "mt", "no"]);
+
+// Divide o parágrafo em frases: [[início, fim], ...]
+function sentenceRanges(p) {
+  const out = [];
+  let s = 0;
+  for (const m of p.matchAll(/[.!?]+["”’')\]]*(?=\s|$)/g)) {
+    const e = m.index + m[0].length;
+    const prevWord = p.slice(s, m.index).match(/([\w.]+)$/)?.[1]?.toLowerCase();
+    if (m[0] === "." && prevWord && (ABBR.has(prevWord) || /^[a-z]$/i.test(prevWord))) continue;
+    if (/^\s*[a-z]/.test(p.slice(e, e + 3))) continue; // “Hello!” he said. / 5 p.m. today
+    while (s < e && /\s/.test(p[s])) s++;
+    if (s < e) out.push([s, e]);
+    s = e;
+  }
+  while (s < p.length && /\s/.test(p[s])) s++;
+  if (s < p.length) out.push([s, p.length]);
+  return out;
+}
+
 function renderText(content) {
   const reader = document.getElementById("reader");
   const paras = content.replace(/\r\n?/g, "\n").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   state.toks = [];
+  state.sents = [];
   state.paras = paras;
+  state.allOpen = false;
   const frag = document.createDocumentFragment();
   paras.forEach((p, pi) => {
     const el = document.createElement("p");
-    let last = 0;
-    for (const m of p.matchAll(WORD_RE)) {
-      if (m.index > last) el.append(p.slice(last, m.index));
-      const span = document.createElement("span");
-      span.className = "w";
-      span.textContent = m[0];
-      span.dataset.i = state.toks.length;
-      state.toks.push({ el: span, norm: norm(m[0]), para: pi, start: m.index, end: m.index + m[0].length });
-      el.append(span);
-      last = m.index + m[0].length;
+    const appendWords = (a, b) => {
+      let last = a;
+      for (const m of p.slice(a, b).matchAll(WORD_RE)) {
+        const start = a + m.index;
+        if (start > last) el.append(p.slice(last, start));
+        const span = document.createElement("span");
+        span.className = "w";
+        span.textContent = m[0];
+        span.dataset.i = state.toks.length;
+        state.toks.push({ el: span, norm: norm(m[0]), para: pi, start, end: start + m[0].length });
+        el.append(span);
+        last = start + m[0].length;
+      }
+      if (last < b) el.append(p.slice(last, b));
+    };
+    let pos = 0;
+    for (const [s, e] of sentenceRanges(p)) {
+      if (s > pos) {
+        const gap = document.createElement("span"); // espaço entre frases (some quando a tradução aparece)
+        gap.className = "gap";
+        gap.textContent = p.slice(pos, s);
+        el.append(gap);
+      }
+      appendWords(s, e);
+      const btn = document.createElement("button");
+      btn.className = "sent-btn";
+      btn.textContent = "⤵";
+      btn.title = "Traduzir esta frase";
+      btn.dataset.s = state.sents.length;
+      const out = document.createElement("span");
+      out.className = "sent-out";
+      out.hidden = true;
+      el.append(btn, out);
+      state.sents.push({ text: p.slice(s, e).replace(/\s+/g, " ").trim(), btn, out });
+      pos = e;
     }
-    if (last < p.length) el.append(p.slice(last));
+    if (pos < p.length) el.append(p.slice(pos));
     frag.append(el);
   });
   reader.replaceChildren(frag);
+}
+
+// ---------- tradução por frase
+async function toggleSentence(k, show) {
+  const s = state.sents[k];
+  if (!s) return;
+  show ??= s.out.hidden;
+  s.out.hidden = !show;
+  s.btn.classList.toggle("open", show);
+  if (show && !s.out.dataset.done) {
+    s.out.textContent = "traduzindo…";
+    const d = await lookup(s.text, false);
+    s.out.textContent = d.translation?.main || "(sem tradução — verifique a internet)";
+    if (d.translation?.ok) s.out.dataset.done = "1";
+  }
+}
+
+async function toggleAllTranslations() {
+  state.allOpen = !state.allOpen;
+  const show = state.allOpen;
+  document.getElementById("all-tr").classList.toggle("primary", show);
+  const queue = state.sents.map((_, k) => k);
+  const worker = async () => { while (queue.length) await toggleSentence(queue.shift(), show); };
+  await Promise.all([worker(), worker(), worker()]);
 }
 
 // Marca no texto todas as palavras/expressões do vocabulário
@@ -478,50 +574,138 @@ function lookupRange(i, j) {
   openLookup(term, context, first.el, els, [i, j]);
 }
 
-function selectedRange() {
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || !sel.toString().trim() || !state.toks.length) return null;
-  const range = sel.getRangeAt(0);
-  const reader = document.getElementById("reader");
-  if (!reader || !reader.contains(range.commonAncestorContainer)) return null;
-  const idx = [];
-  state.toks.forEach((t, k) => { if (range.intersectsNode(t.el)) idx.push(k); });
-  return idx.length ? [idx[0], idx.at(-1)] : null;
+// ---------- seleção de palavras e expressões
+// Mouse: clique = palavra; arrastar = expressão (sempre palavras inteiras); Shift+clique estende.
+// Toque: toque = palavra; segurar ~0,4 s e deslizar = expressão; segurar e soltar = escolhe a última palavra com outro toque.
+// Botão "⇔ Expressão": toque na primeira e na última palavra.
+const pick = { active: false, anchor: null };
+let gesture = null;
+let lastTap = null;
+
+function setupReaderInput(reader) {
+  reader.addEventListener("pointerdown", onPointerDown);
+  reader.addEventListener("contextmenu", (e) => { if (e.target.closest(".w")) e.preventDefault(); });
+  reader.addEventListener("touchmove", (e) => { if (gesture?.selecting) e.preventDefault(); }, { passive: false });
+  reader.addEventListener("click", (e) => {
+    const b = e.target.closest(".sent-btn");
+    if (b) toggleSentence(Number(b.dataset.s));
+  });
+}
+document.addEventListener("pointermove", onPointerMove);
+document.addEventListener("pointerup", onPointerUp);
+document.addEventListener("pointercancel", () => {
+  const g = gesture;
+  if (!g) return;
+  clearTimeout(g.timer);
+  gesture = null;
+  if (g.selecting) startPick(g.anchor); // o navegador interrompeu: segue com "toque na última"
+});
+
+const wordAt = (x, y) => document.elementFromPoint(x, y)?.closest?.("#reader .w") || null;
+
+function preview(a, b) {
+  clearPreview();
+  const [i, j] = a <= b ? [a, b] : [b, a];
+  for (let k = i; k <= j; k++) state.toks[k].el.classList.add("sel");
+}
+function clearPreview() {
+  document.querySelectorAll("#reader .w.sel").forEach((e) => e.classList.remove("sel"));
 }
 
-function onReaderClick(ev) {
-  const r = selectedRange();
-  if (r) {
-    window.getSelection().removeAllRanges();
-    $selBtn.hidden = true;
-    lookupRange(r[0], r[1]);
-    return;
-  }
-  const el = ev.target.closest(".w");
+function onPointerDown(e) {
+  const el = e.target.closest(".w");
   if (!el) return;
   const i = Number(el.dataset.i);
-  const tok = state.toks[i];
-  if (el.dataset.wid) {
-    openSaved(wordById(el.dataset.wid), sentenceAround(tok.para, tok.start, tok.end), el);
-  } else {
-    lookupRange(i, i);
+  if (e.pointerType === "mouse") {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (e.shiftKey && lastTap != null) { finishRange(lastTap, i); return; }
+    gesture = { mouse: true, anchor: i, cur: i };
+    return;
   }
+  gesture = {
+    anchor: i, cur: i, x: e.clientX, y: e.clientY, selecting: false,
+    timer: setTimeout(() => {
+      if (!gesture) return;
+      gesture.selecting = true;
+      navigator.vibrate?.(15);
+      preview(i, i);
+      showHint("Deslize até a última palavra (ou solte e toque nela)");
+    }, 400),
+  };
 }
 
-// No celular a seleção não gera "click": mostra um botão flutuante
-document.addEventListener("selectionchange", () => {
-  clearTimeout(document._selT);
-  document._selT = setTimeout(() => {
-    const r = selectedRange();
-    $selBtn.hidden = !r || !$popup.hidden;
-  }, 250);
-});
-$selBtn.addEventListener("click", () => {
-  const r = selectedRange();
-  window.getSelection()?.removeAllRanges();
-  $selBtn.hidden = true;
-  if (r) lookupRange(r[0], r[1]);
-});
+function onPointerMove(e) {
+  const g = gesture;
+  if (!g) return;
+  if (g.mouse || g.selecting) {
+    const el = wordAt(e.clientX, e.clientY);
+    if (!el) return;
+    const i = Number(el.dataset.i);
+    if (i !== g.cur) { g.cur = i; preview(g.anchor, i); }
+    return;
+  }
+  if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 10) { clearTimeout(g.timer); gesture = null; } // rolando a página
+}
+
+function onPointerUp() {
+  const g = gesture;
+  if (!g) return;
+  clearTimeout(g.timer);
+  gesture = null;
+  if (g.anchor !== g.cur) return finishRange(g.anchor, g.cur);
+  if (g.selecting) return startPick(g.anchor);
+  tapWord(g.anchor);
+}
+
+function tapWord(i) {
+  if (pick.active) {
+    if (pick.anchor == null) {
+      pick.anchor = i;
+      preview(i, i);
+      showHint("Agora toque na última palavra da expressão");
+      return;
+    }
+    return finishRange(pick.anchor, i);
+  }
+  lastTap = i;
+  const tok = state.toks[i];
+  if (tok.el.dataset.wid) openSaved(wordById(tok.el.dataset.wid), sentenceAround(tok.para, tok.start, tok.end), tok.el);
+  else lookupRange(i, i);
+}
+
+function finishRange(a, b) {
+  endPick();
+  const [i, j] = a <= b ? [a, b] : [b, a];
+  lastTap = i;
+  lookupRange(i, j);
+}
+
+function startPick(anchor) {
+  closePopup();
+  pick.active = true;
+  pick.anchor = anchor;
+  document.getElementById("pick-btn")?.classList.add("primary");
+  if (anchor != null) preview(anchor, anchor);
+  showHint(anchor == null ? "Toque na primeira palavra da expressão" : "Agora toque na última palavra da expressão");
+}
+
+function endPick() {
+  pick.active = false;
+  pick.anchor = null;
+  document.getElementById("pick-btn")?.classList.remove("primary");
+  clearPreview();
+  hideHint();
+}
+
+function showHint(msg) {
+  document.getElementById("hint-text").textContent = msg;
+  document.getElementById("hint").hidden = false;
+}
+function hideHint() {
+  document.getElementById("hint").hidden = true;
+}
+document.getElementById("hint-cancel").onclick = endPick;
 
 // ============================================================ popup
 let activeEls = [];
@@ -573,10 +757,12 @@ async function openLookup(term, context, anchor, els, range) {
   showPopup(`
     <div><span class="term">${esc(term)}</span> <span class="phon">${esc(def.phonetic || "")}</span>
       <button class="btn sm" data-act="speak" title="Ouvir">🔊</button></div>
-    ${range ? `<div class="row small" style="margin-top:6px">
-      <span class="muted">Expressão:</span>
-      <button class="btn sm" data-act="ext-prev" ${canPrev ? "" : "disabled"}>＋ ← palavra</button>
-      <button class="btn sm" data-act="ext-next" ${canNext ? "" : "disabled"}>palavra → ＋</button>
+    ${range ? `<div class="row small range-row">
+      <span class="muted">Ajustar:</span>
+      <button class="btn sm" data-act="ext-prev" ${canPrev ? "" : "disabled"} title="Incluir a palavra anterior">＋←</button>
+      ${j > i ? `<button class="btn sm" data-act="shr-start" title="Tirar a primeira palavra">−←</button>
+      <button class="btn sm" data-act="shr-end" title="Tirar a última palavra">→−</button>` : ""}
+      <button class="btn sm" data-act="ext-next" ${canNext ? "" : "disabled"} title="Incluir a próxima palavra">→＋</button>
     </div>` : ""}
     <h4>Tradução</h4>
     <div class="tr-main">${esc(tr.main || "—")}</div>
@@ -606,6 +792,8 @@ async function openLookup(term, context, anchor, els, range) {
     if (act === "tr-ctx") translateContext(context);
     if (act === "ext-prev") lookupRange(i - 1, j);
     if (act === "ext-next") lookupRange(i, j + 1);
+    if (act === "shr-start") lookupRange(i + 1, j);
+    if (act === "shr-end") lookupRange(i, j - 1);
     if (act === "save") {
       btn.disabled = true;
       await db.saveWord({
@@ -678,7 +866,7 @@ function openSaved(w, context, anchor) {
 
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopup(); });
 document.addEventListener("pointerdown", (e) => {
-  if (!$popup.hidden && !$popup.contains(e.target) && !e.target.closest(".w") && e.target !== $selBtn) closePopup();
+  if (!$popup.hidden && !$popup.contains(e.target) && !e.target.closest(".w, .sent-btn, #hint")) closePopup();
 });
 
 // ============================================================ vocabulário (lista)
