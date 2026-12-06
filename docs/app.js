@@ -867,6 +867,10 @@ async function start(session) {
   if (started) return;
   started = true;
   document.getElementById("top").hidden = false;
+  const email = session.user?.email || "";
+  const $email = document.getElementById("user-email");
+  $email.textContent = email.split("@")[0];
+  $email.title = email;
   await loadWords();
   route();
 }

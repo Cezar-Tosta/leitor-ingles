@@ -55,7 +55,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; color: var(--text); }
-.top nav { display: flex; gap: 4px; }
+.top nav { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.user-email { margin-left: 8px; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); }
 .top nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--line); color: var(--text); font-size: 12px; text-align: center; }
